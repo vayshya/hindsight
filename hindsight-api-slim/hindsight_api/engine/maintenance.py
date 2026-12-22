@@ -70,7 +70,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from ..config import ConfigLike, get_config, normalize_config_dict
+from ..config import ConfigLike, _get_raw_config, get_config, normalize_config_dict
 from ..models import RequestContext
 from ..schema_context import _current_schema
 from .db_utils import acquire_with_retry
@@ -330,8 +330,9 @@ class MaintenanceLoop:
     # ── retention ──────────────────────────────────────────────────────────
 
     async def _run_retention(self, cfg: ConfigLike) -> None:
-        # Retention days are static server-level config, so one global cutoff
-        # applies to every tenant schema (the routine sweeps them all).
+        # The server-level value is the fallback; per-bank overrides are read
+        # by the session sweep. Read raw config because the global proxy blocks
+        # bank-configurable fields.
         # Not gated on audit_log_enabled: it is per-bank overridable, so a bank
         # may be writing audit rows while the deployment default is off. Gating
         # the purge on the global flag would let those rows accumulate forever.
@@ -341,9 +342,10 @@ class MaintenanceLoop:
             await self._purge_expired("llm_requests", "started_at", cfg.llm_trace_retention_days)
         # Only while sessions are on: with them off the tables are empty, and the sweep stays as it was.
         if cfg.enable_sessions:
-            await self._purge_expired_sessions("session_moments", "at", cfg.session_retention_days)
-            await self._purge_expired_sessions("session_turns", "created_at", cfg.session_retention_days)
-            await self._expire_store_turns(cfg.session_retention_days)
+            session_retention_days = _get_raw_config().session_retention_days
+            await self._purge_expired_sessions("session_moments", "at", session_retention_days)
+            await self._purge_expired_sessions("session_turns", "created_at", session_retention_days)
+            await self._expire_store_turns(session_retention_days)
 
     async def _purge_expired(self, table: str, ts_col: str, days: int) -> int:
         """Delete rows older than ``days`` from ``table`` across every tenant schema.
